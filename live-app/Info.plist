@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>RingLive</string>
+<key>CFBundleIdentifier</key><string>local.ring-live</string>
+<key>CFBundleName</key><string>Ring Live</string>
+<key>CFBundleDisplayName</key><string>Ring Live</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>LSUIElement</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Listens with your Mac's microphone while you hold the ring, and turns speech into text on this Mac.</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Detects when the ring button is pressed and released.</string>
+</dict></plist>

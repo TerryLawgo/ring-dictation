@@ -1,2 +1,3 @@
-# 听错的写法 = 正确写法（英文不分大小写）
+# what it types = what you want (case-insensitive)
 get hub = GitHub
+cloud code = Claude Code

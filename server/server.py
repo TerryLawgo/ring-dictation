@@ -1,8 +1,9 @@
-"""接收 Pebble Index 01 的录音，用本地 Qwen3-ASR 识别，把结果以 JSON 行写到 stdout。
+"""Receives Pebble Index 01 recordings, transcribes them locally with Qwen3-ASR, writes JSON lines to stdout.
 
-由 RingDictation.app 启动；父进程退出（stdin 关闭）时自动退出。录音识别后即删除，日志不记录文字内容。
+Started by RingDictation.app; exits when the parent does (stdin closes). Audio is deleted once transcribed,
+and the log never contains what was said.
 """
-import collections, difflib, glob, hmac, html, ipaddress, json, os, queue, re, subprocess, sys, tempfile, threading, time
+import collections, difflib, glob, hmac, html, ipaddress, json, os, queue, re, subprocess, sys, tempfile, threading, time, urllib.parse
 from email.parser import BytesParser
 from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,11 +16,15 @@ TOKEN = (BASE / "token.txt").read_text().strip()
 SETUP = BASE / "setup_code.txt"
 HEADER = "X-Ring-Token"
 MAX_BODY = 30 * 1024 * 1024
-MAX_AGE = 30          # 录音结束超过这么多秒才送到，就不再自动输入
+MAX_AGE = 30          # recordings that arrive later than this (seconds) are not typed
 MODEL = "~/.cache/huggingface/hub/models--mlx-community--Qwen3-ASR-1.7B-8bit/snapshots/*"
+LANGUAGE = ((BASE / "language.txt").read_text().strip() if (BASE / "language.txt").exists() else "") or "en"
+LANGUAGE = None if LANGUAGE == "auto" else LANGUAGE     # en, zh, ja, ... or auto
 jobs = queue.Queue()
 seen = collections.deque(maxlen=200)
 seen_lock = threading.Lock()
+live = {}             # live session id -> {start, end, seen, state}; state: active / handover / typed / dropped
+live_lock = threading.Lock()
 
 
 def emit(**kw):
@@ -43,17 +48,21 @@ def words(name="words.txt"):
 
 
 def setup_page():
+    zh = LANGUAGE == "zh"
     name = subprocess.run(["/usr/sbin/scutil", "--get", "LocalHostName"], capture_output=True, text=True).stdout.strip()
+    labels = ("Webhook 网址", "请求头名称", "请求头的值") if zh else ("Webhook URL", "Header name", "Header value")
+    copy, copied, manual, title, last = (
+        ("复制", "已复制 ✓", "请长按上面的文字复制", "戒指设置", "发送内容选：录音 / Recording only") if zh else
+        ("Copy", "Copied ✓", "Press and hold the text above to copy", "Ring setup", "What to send: Recording only"))
     rows = "".join(
-        f'<p>{label}</p><input readonly value="{html.escape(value)}"><button onclick="c(this)">复制</button>'
-        for label, value in (("1. Webhook 网址", f"http://{name}.local:{PORT}/ring"),
-                             ("2. 请求头名称", HEADER), ("3. 请求头的值", TOKEN)))
-    return ("<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>戒指设置</title>"
+        f'<p>{n}. {label}</p><input readonly value="{html.escape(value)}"><button onclick="c(this)">{copy}</button>'
+        for n, (label, value) in enumerate(zip(labels, (f"http://{name}.local:{PORT}/ring", HEADER, TOKEN)), 1))
+    return (f"<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>{title}</title>"
             "<style>body{font:18px system-ui;padding:20px}input,button{width:100%;box-sizing:border-box;font-size:18px;"
             "padding:14px;margin:4px 0;border-radius:10px;border:1px solid #999}button{background:#0a62d0;color:#fff}</style>"
-            f"{rows}<p>4. 发送内容选：录音 / Recording</p>"
+            f"{rows}<p>4. {last}</p>"
             "<script>function c(b){var i=b.previousElementSibling;i.focus();i.setSelectionRange(0,999);"
-            "b.textContent=document.execCommand('copy')?'已复制 ✓':'请长按上面的文字复制'}</script>")
+            f"b.textContent=document.execCommand('copy')?'{copied}':'{manual}'}}</script>")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -95,12 +104,38 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, setup_page(), "text/html")
         self.reply(200, "ring receiver OK\n")
 
+    def do_live(self):
+        """The live app on this Mac posts all audio so far (16 kHz mono s16le) each time and gets the text back."""
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+        body = self.read_body()
+        if body is None or len(body) % 2 or not q.get("id") or not q.get("start", "").isdigit():
+            return self.reply(400, "bad request\n")
+        sid, start, final = q["id"], int(q["start"]) / 1000, q.get("final") == "1"
+        with live_lock:
+            for k in [k for k, v in live.items() if time.time() - v["seen"] > 300]:
+                del live[k]
+            s = live.setdefault(sid, {"start": start, "state": "active", "direct": q.get("direct") == "1"})
+            s.update(end=start + len(body) / 32000, seen=time.time())
+            result = live_reply(s)
+        if result is None:
+            box = queue.Queue()
+            jobs.put(("live", sid, body, final, box))
+            try:
+                result = box.get(timeout=20)
+            except queue.Empty:
+                return self.reply(503, "busy\n")
+        self.reply(200, json.dumps(result, ensure_ascii=False), "application/json")
+
     def do_POST(self):
         token = self.headers.get(HEADER, "").strip().encode()
         if not self.local() or not hmac.compare_digest(token, TOKEN.encode()):
-            log(f"拒绝 {self.client_address[0]}：口令不对")
+            log(f"rejected {self.client_address[0]}: bad token")
             return self.reply(401, "bad token\n")
         try:
+            if self.path.startswith("/live?"):
+                if not ipaddress.ip_address(self.client_address[0]).is_loopback:
+                    return self.reply(403, "local only\n")
+                return self.do_live()
             body = self.read_body()
         except ValueError:
             return self.reply(400, "bad length\n")
@@ -120,18 +155,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             seen.append(delivery)
         if self.headers.get("X-Index-Test") == "true":
-            log("收到测试事件")
-            return emit(status="测试事件已收到")
+            log("test event received")
+            return emit(status="Test event received")
         if parts.get("audio"):
             when = parts.get("recordedAt", b"").decode("ascii", "ignore").strip()
-            jobs.put((received, int(when) / 1000 if when.isdigit() else None, parts["audio"]))
+            jobs.put(("ring", received, int(when) / 1000 if when.isdigit() else None, parts["audio"]))
 
     def log_message(self, fmt, *args):
         pass
 
 
 def keep_sample(audio, text):
-    """临时采样：samples/ENABLED 存在且不到 1 小时，最多留 10 段。"""
+    """Opt-in samples for tuning: only while samples/ENABLED exists and is under an hour old, at most 10."""
     flag = BASE / "samples/ENABLED"
     if not flag.exists() or time.time() - flag.stat().st_mtime > 3600:
         return
@@ -139,7 +174,7 @@ def keep_sample(audio, text):
     if n <= 10:
         (flag.parent / f"{n:02d}.m4a").write_bytes(audio)
         (flag.parent / f"{n:02d}.txt").write_text(text)
-        log(f"已采样 {n}/10")
+        log(f"sampled {n}/10")
     if n >= 10:
         flag.unlink()
 
@@ -151,7 +186,7 @@ def duration(path):
 
 
 def sound(text):
-    """每个汉字所有可能读音的集合（无声调）；抹平平翘舌、前后鼻音、n/l 的差别。"""
+    """Possible toneless pinyin readings per Chinese character, with common accent differences (zh/z, ng/n, n/l) merged."""
     from pypinyin import Style, pinyin
     def flat(p):
         return re.sub(r"ng$", "n", re.sub(r"^n", "l", re.sub(r"^([zcs])h", r"\1", p)))
@@ -162,7 +197,7 @@ names_cache = (None, [])
 
 
 def names():
-    """names.txt 里的人名，按长度从长到短；文件改了会自动重读。"""
+    """Names from names.txt, longest first; re-read when the file changes."""
     global names_cache
     path = BASE / "names.txt"
     stamp = path.stat().st_mtime if path.exists() else None
@@ -173,11 +208,11 @@ def names():
 
 
 def fix_name(m):
-    """@ 后面的字：已经是名单里的名字就不动，否则按读音换成名单里的写法。"""
+    """Text after @: keep a known name, otherwise replace it with the listed name that sounds the same."""
     rest = m.group(1)
     known = names()
     heard = sound(re.match(r"[\u4e00-\u9fff]*", rest)[0][:6])
-    for size in sorted({len(n) for n, _ in known}, reverse=True):      # 长名字优先；同样长时，字面一致的优先
+    for size in sorted({len(n) for n, _ in known}, reverse=True):      # longest first; exact spelling beats sound
         group = [(n, py) for n, py in known if len(n) == size]
         after = rest[size:size + 1]
         for n, py in group:
@@ -195,15 +230,16 @@ def fix_name(m):
 
 
 def at_sign(text):
-    """把口语的「艾特 / at + 名字」写成 @名字；普通英文里的 at 不动。"""
+    """Turn a spoken "at sign Kevin" (or Chinese 艾特 / at + name) into @Kevin; a plain English "at" is left alone."""
     gap = r"[\s，,、]*(?:一下[\s，,、]*)?"
+    text = re.sub(r"\s*\bat[- ]sign[\s,]+(?=\w)", " @", text, flags=re.I)
     text = re.sub(r"\s*(?:艾特|爱特|哎特|埃特)" + gap, " @", text)
     if re.search(r"[\u4e00-\u9fff]", text):
-        # 前面不是英文单词，后面是中文、大写开头的词或名单里的英文名，才算 @
+        # in Chinese text, "at" counts as @ only when no English word precedes it and a name-like word follows
         latin = [re.escape(n) for n, py in names() if py is None]
         known = r"|(?i:" + "|".join(latin) + r")\b" if latin else ""
         text = re.sub(r"(?<![A-Za-z0-9])(?<![A-Za-z0-9] )(?<![A-Za-z0-9][,.] )[Aa][Tt]" + gap + r"(?=[A-Z\u4e00-\u9fff]" + known + ")", " @", text)
-        # at 常被听成 add；只有后面确实是名单里的人才算 @
+        # "at" is often heard as "add"; accept that only before a listed name
         text = re.sub(r"(?<![A-Za-z0-9])(?<![A-Za-z0-9] )(?:add|ad|ed)" + gap + r"([^@\s，。,.]+)",
                       lambda m: " @" + m[1] if fix_name(m) != m[0] else m[0], text, flags=re.I)
     text = re.sub(r"\s+@", " @", text)
@@ -211,24 +247,71 @@ def at_sign(text):
 
 
 def clean(text, vocab, hints=()):
-    # 换行和控制字符一律变空格，避免在终端里被当成回车执行
+    # newlines and control characters become spaces, so nothing gets executed in a terminal
     text = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", text).strip()
     bare = re.sub(r"\W+", "", text).lower()
     if not bare or (len(bare) > 30 and bare in re.sub(r"\W+", "", "".join(hints or vocab)).lower()):
-        return ""        # 没说话时模型可能照抄词表
+        return ""        # with no speech the model may parrot the word list
     for line in words("aliases.txt"):
         wrong, eq, right = (x.strip() for x in line.partition("="))
         if eq and wrong and not line.startswith("#"):
             edge = (r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])") if wrong.isascii() else ("", "")
             text = re.sub(edge[0] + re.escape(wrong) + edge[1], lambda _: right, text, flags=re.I)
     text = re.sub(r"([二三四五六])\s*G(?![A-Za-z])", lambda m: str("二三四五六".index(m[1]) + 2) + "G", text)
-    for w in vocab:      # 英文词按词表里的大小写写
+    for w in vocab:      # use the casing from the word list
         if w.isascii():
             text = re.sub(rf"(?<![A-Za-z0-9]){re.escape(w)}(?![A-Za-z0-9])", lambda _: w, text, flags=re.I)
     text = re.sub(r"(?<=[\u4e00-\u9fff])(?=[2-6]G(?![A-Za-z]))", " ", text)
-    # 中英文之间补空格
+    # put a space between Chinese and Latin text
     text = re.sub(r"(?<=[\u4e00-\u9fff])(?=[A-Za-z])|(?<=[A-Za-z])(?=[\u4e00-\u9fff])", " ", text)
     return re.sub(r"@([^@]+)", fix_name, at_sign(text))
+
+
+def live_reply(s):
+    """Reply for a session that is already settled, or None while it is active."""
+    if s is None or s["state"] == "dropped":
+        return {"cancel": True}
+    if "result" in s:       # the ring's own recording finished first; let the live app end with it
+        s["taken"] = True
+        return {"text": s["result"], "done": True}
+    return None
+
+
+def hand_over(text):
+    """Let a session that is typing into the field correct itself with this text; if not picked up in 3 s, type it as usual."""
+    with live_lock:
+        s = next((s for s in live.values() if s["state"] == "handover"), None)
+        if s is None:
+            return False
+        s.update(state="typed", result=text)
+
+    def check():
+        with live_lock:
+            late = not s.get("taken")
+            if late:
+                s.pop("result")
+                s["state"] = "dropped"
+        if late and text:
+            emit(text=text)
+    threading.Timer(3, check).start()
+    return True
+
+
+def match_live(start, end):
+    """Find live sessions for the ring recording [start, end]. Active ones are taken over (the ring has the full audio);
+    if one was already typed, return when it ended. None if there is no match."""
+    done = None
+    with live_lock:
+        for s in live.values():
+            # live always starts after the press, so a start time inside this recording means the same press
+            if not start - 0.7 <= s["start"] <= end + 0.3:
+                continue
+            log(f"live started {s['start'] - start:.1f}s after the press, {s['state']}")
+            if s["state"] == "active":
+                s["state"] = "handover" if s["direct"] and time.time() - s["seen"] < 3 else "dropped"
+            elif s["state"] == "typed":
+                done = max(done or 0, s["end"])     # one press can be split into several sessions
+    return done
 
 
 def watch_parent():
@@ -237,27 +320,62 @@ def watch_parent():
 
 
 def main():
-    sys.stdout = sys.stderr      # 第三方库的打印不能混进 JSON 通道
+    sys.stdout = sys.stderr      # keep library prints out of the JSON channel
     threading.Thread(target=watch_parent, daemon=True).start()
     try:
         server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     except OSError as e:
-        emit(error=f"端口 {PORT} 被占用")
+        emit(error="Port is in use")
         sys.exit(f"bind: {e}")
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    emit(status="正在加载模型…")
-    from mlx_audio.stt.utils import load_model
+    emit(status="Loading model…")
+    from mlx_audio.stt.utils import load_audio, load_model
     found = glob.glob(os.path.expanduser(MODEL))
     if not found:
-        emit(error="找不到识别模型")
+        emit(error="Speech model not found")
         sys.exit("model missing")
     model = load_model(found[0])
     import numpy as np
-    model.generate(np.zeros(16000, dtype=np.float32), language="zh")   # 预热，避免第一句偏慢
-    emit(status="就绪")
-    log("就绪")
-    while True:
-        received, when, audio = jobs.get()
+    model.generate(np.zeros(16000, dtype=np.float32), language=LANGUAGE)   # warm up so the first sentence is not slow
+    emit(status="Ready")
+    log("ready")
+
+    def recognize(audio):
+        vocab = words()
+        # common_words.txt only hints the model; its casing is not enforced
+        hints = vocab + words("common_words.txt")
+        return clean(model.generate(audio, language=LANGUAGE, system_prompt=" ".join(hints)).text, vocab, hints)
+
+    def spaced(text):
+        """Leave a space after a sentence, so the next one does not stick to it."""
+        return text + " " if text and LANGUAGE != "zh" and text[-1].isascii() else text
+
+    def run_live(sid, body, final, box):
+        try:
+            start = time.time()
+            text = recognize(np.frombuffer(body, dtype="<i2").astype(np.float32) / 32768)
+            with live_lock:
+                s = live.get(sid)
+                ready = live_reply(s)
+                ok = ready is None and s["state"] == "active"
+                if ok and final:
+                    # nothing heard: drop it and wait for the ring's own recording
+                    s["state"] = "typed" if text else "dropped"
+            if ok and final:
+                log(f"live audio={len(body) / 32000:.1f}s asr={time.time() - start:.2f}s chars={len(text)}")
+                if text and not s["direct"]:
+                    emit(text=spaced(text))
+            if final and not text and ok and s["direct"]:
+                ready = {"cancel": True}
+            box.put(ready or {"text": spaced(text) if final else text})
+        except Exception as e:
+            log(f"live recognition failed: {type(e).__name__}: {e}")
+            with live_lock:
+                if sid in live:
+                    live[sid]["state"] = "dropped"
+            box.put({"cancel": True})
+
+    def run_ring(received, when, audio):
         with tempfile.NamedTemporaryFile(suffix=".m4a") as f:
             f.write(audio)
             f.flush()
@@ -265,22 +383,37 @@ def main():
                 seconds = duration(f.name)
                 age = received - when - seconds if when else 0
                 if age > MAX_AGE:
-                    log(f"跳过旧录音：{age:.0f}s 前")
-                    emit(status="跳过一条旧录音")
-                    continue
+                    log(f"skipped old recording: {age:.0f}s ago")
+                    return emit(status="Skipped an old recording")
                 if seconds < 0.4:
-                    log("跳过：录音太短")
-                    continue
-                start, vocab = time.time(), words()
-                # common_words.txt 是通用英文词，只用来提示模型，不强制大小写
-                hints = vocab + words("common_words.txt")
-                text = clean(model.generate(f.name, language="zh", system_prompt=" ".join(hints)).text, vocab, hints)
-                log(f"时长={seconds:.1f}s 传输延迟≈{age:.1f}s 识别={time.time() - start:.2f}s 字数={len(text)}")
+                    return log("skipped: too short")
+                start, source, note = time.time(), f.name, ""
+                done = match_live(when, when + seconds) if when else None
+                if done:
+                    rest = when + seconds - done
+                    if rest < 1.0:
+                        return log(f"audio={seconds:.1f}s transfer≈{age:.1f}s already typed live, skipped")
+                    # live ended early: only add the part that was not typed
+                    source = np.array(load_audio(f.name))[-int((rest + 0.2) * 16000):]
+                    note = f" rest={rest:.1f}s"
+                text = spaced(recognize(source))
+                log(f"audio={seconds:.1f}s transfer≈{age:.1f}s asr={time.time() - start:.2f}s chars={len(text.strip())}{note}")
                 keep_sample(audio, text)
-                emit(text=text) if text else emit(status="没听到内容")
+                if text and hand_over(text):
+                    return
+                emit(text=text) if text else emit(status="Nothing heard")
             except Exception as e:
-                log(f"识别失败：{type(e).__name__}: {e}")
-                emit(error="识别失败，见日志")
+                log(f"recognition failed: {type(e).__name__}: {e}")
+                emit(error="Recognition failed, see log")
+            finally:
+                with live_lock:      # not handed over (nothing heard or an error): let the live app finish on its own
+                    for s in live.values():
+                        if s["state"] == "handover":
+                            s["state"] = "active"
+
+    while True:
+        kind, *job = jobs.get()
+        run_live(*job) if kind == "live" else run_ring(*job)
 
 
 if __name__ == "__main__":

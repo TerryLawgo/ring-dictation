@@ -1,6 +1,6 @@
 import CoreImage
 import Foundation
-// 用法：swift qr.swift <文本> <输出.png>（离线生成，不经过任何网站）
+// Usage: swift qr.swift <text> <output.png> (generated offline, no website involved)
 let f = CIFilter(name: "CIQRCodeGenerator")!
 f.setValue(CommandLine.arguments[1].data(using: .utf8)!, forKey: "inputMessage")
 let q = f.outputImage!

@@ -1,12 +1,23 @@
 GitHub
-Docker
-Python
-Home Assistant
-MQTT
 Claude
+Claude Code
+Cursor
+Codex
 ChatGPT
-DeepSeek
 Gemini
 MCP
-RAG
-4G
+API
+JSON
+README
+TypeScript
+JavaScript
+Python
+React
+Next.js
+Tailwind
+Docker
+SQLite
+Postgres
+Supabase
+Vercel
+Pebble

@@ -1,4 +1,4 @@
-"""文字整理规则的测试，不需要模型：python tests/test_rules.py（需要 pypinyin）"""
+"""Tests for the text clean-up rules; no model needed: python tests/test_rules.py (needs pypinyin)"""
 import importlib.util, pathlib, shutil, sys, tempfile
 
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -11,7 +11,7 @@ def load(names):
     (base / "token.txt").write_text("test")
     (base / "names.txt").write_text(names)
     (base / "words.txt").write_text("GitHub\nMQTT\n")
-    (base / "aliases.txt").write_text("# 注释\nget hub = GitHub\n")
+    (base / "aliases.txt").write_text("# comment\nget hub = GitHub\n")
     spec = importlib.util.spec_from_file_location("server", base / "src/server.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -20,6 +20,11 @@ def load(names):
 
 SAME = object()
 CASES = [
+    ("Ask at sign kevin to review it.", "Ask @Kevin to review it."),
+    ("At sign Kevin, please check.", "@Kevin, please check."),
+    ("Meet me at Kevin's desk at nine.", SAME),
+    ("Look at the sign on the door.", SAME),
+    ("Push it to get hub.\nrm -rf", "Push it to GitHub. rm -rf"),
     ("艾特张三，看一下", "@张三，看一下"),
     ("帮我艾特一下章三，看看", "帮我 @张三，看看"),
     ("add 李四，确认一下", "@李四，确认一下"),
@@ -42,6 +47,6 @@ for said, want in CASES:
         print(f"FAIL {said!r}: {got!r} != {want!r}")
 if empty.clean("他现在 at home，晚点回", []) != "他现在 at home，晚点回":
     failed += 1
-    print("FAIL 名单为空时误转 @")
+    print("FAIL false @ with an empty name list")
 print("failed" if failed else "ok")
 sys.exit(bool(failed))

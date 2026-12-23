@@ -5,12 +5,17 @@ import ServiceManagement
 
 let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/RingDictation")
 
+/// Interface text: Chinese when the installer put strings.json in the bundle, English otherwise.
+let strings: [String: String] = Bundle.main.url(forResource: "strings", withExtension: "json")
+    .flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+func L(_ key: String, _ value: String = "") -> String { (strings[key] ?? key).replacingOccurrences(of: "%@", with: value) }
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem!
-    private let statusRow = NSMenuItem(title: "启动中…", action: nil, keyEquivalent: "")
+    private let statusRow = NSMenuItem(title: L("Starting…"), action: nil, keyEquivalent: "")
     private let axRow = NSMenuItem(title: "", action: #selector(fixAX), keyEquivalent: "")
-    private let onRow = NSMenuItem(title: "自动输入", action: #selector(toggleOn), keyEquivalent: "")
-    private let loginRow = NSMenuItem(title: "开机启动", action: #selector(toggleLogin), keyEquivalent: "")
+    private let onRow = NSMenuItem(title: L("Type automatically"), action: #selector(toggleOn), keyEquivalent: "")
+    private let loginRow = NSMenuItem(title: L("Start at login"), action: #selector(toggleLogin), keyEquivalent: "")
     private var child: Process?
     private var stdinPipe = Pipe()
     private var buffer = Data()
@@ -24,11 +29,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let menu = NSMenu()
         menu.delegate = self
-        let words = NSMenuItem(title: "编辑词表…", action: #selector(editWords), keyEquivalent: "")
-        let logs = NSMenuItem(title: "查看日志…", action: #selector(openLog), keyEquivalent: "")
+        let words = NSMenuItem(title: L("Edit Word List…"), action: #selector(editWords), keyEquivalent: "")
+        let logs = NSMenuItem(title: L("Show Log…"), action: #selector(openLog), keyEquivalent: "")
         for r in [axRow, onRow, loginRow, words, logs] { r.target = self }
         menu.items = [statusRow, axRow, .separator(), onRow, words, loginRow, logs, .separator(),
-                      NSMenuItem(title: "退出", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")]
+                      NSMenuItem(title: L("Quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")]
         item.menu = menu
         icon()
         if !AXIsProcessTrusted() { promptAX() }
@@ -42,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ n: Notification) { child?.terminationHandler = nil; child?.terminate() }
 
     private func icon() {
-        item.button?.image = NSImage(systemSymbolName: paused ? "mic.slash" : "mic.circle", accessibilityDescription: "戒指听写")
+        item.button?.image = NSImage(systemSymbolName: paused ? "mic.slash" : "mic.circle", accessibilityDescription: L("Ring Dictation"))
     }
 
     private func startServer() {
@@ -68,11 +73,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.restarts += 1
-                if self.restarts > 5 { self.statusRow.title = "已停止，请看日志后重开"; return }
+                if self.restarts > 5 { self.statusRow.title = L("Stopped. Check the log, then reopen"); return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.startServer() }
             }
         }
-        do { try p.run(); child = p } catch { statusRow.title = "无法启动识别服务" }
+        do { try p.run(); child = p } catch { statusRow.title = L("Could not start the recognizer") }
     }
 
     private func feed(_ d: Data) {
@@ -81,16 +86,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let line = buffer[buffer.startIndex..<i]
             buffer.removeSubrange(buffer.startIndex...i)
             guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: String] else { continue }
-            if let s = o["status"] { statusRow.title = s; if s == "就绪" { restarts = 0 } }
-            if let e = o["error"] { statusRow.title = "⚠️ " + e }
+            if let s = o["status"] { statusRow.title = L(s); if s == "Ready" { restarts = 0 } }
+            if let e = o["error"] { statusRow.title = "⚠️ " + L(e) }
             if let t = o["text"] { insert(t) }
         }
     }
 
     private func insert(_ text: String) {
-        if paused { statusRow.title = "已暂停，未输入"; return }
-        guard AXIsProcessTrusted() else { statusRow.title = "⚠️ 缺少辅助功能权限"; return }
-        if IsSecureEventInputEnabled() { statusRow.title = "密码框中，未输入"; return }
+        if paused { statusRow.title = L("Paused, not typed"); return }
+        guard AXIsProcessTrusted() else { statusRow.title = "⚠️ " + L("Accessibility permission needed"); return }
+        if IsSecureEventInputEnabled() { statusRow.title = L("Password field, not typed"); return }
         let pb = NSPasteboard.general
         let saved = (pb.pasteboardItems ?? []).map { old -> NSPasteboardItem in
             let copy = NSPasteboardItem()
@@ -109,16 +114,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             e?.flags = .maskCommand
             e?.post(tap: .cghidEventTap)
         }
-        statusRow.title = "已输入 \(text.count) 字"
+        statusRow.title = L("Typed %@ characters", "\(text.count)")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            guard pb.changeCount == mark else { return }   // 期间用户复制了别的，就不覆盖
+            guard pb.changeCount == mark else { return }   // the user copied something else meanwhile
             pb.clearContents()
             if !saved.isEmpty { pb.writeObjects(saved) }
         }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        axRow.title = AXIsProcessTrusted() ? "辅助功能权限：✓" : "辅助功能权限：✗ 点此打开"
+        axRow.title = AXIsProcessTrusted() ? L("Accessibility: ✓") : L("Accessibility: ✗ Click to open settings")
         onRow.state = paused ? .off : .on
         loginRow.state = SMAppService.mainApp.status == .enabled ? .on : .off
     }

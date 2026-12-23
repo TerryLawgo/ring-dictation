@@ -1,0 +1,23 @@
+GitHub
+Claude
+Claude Code
+Cursor
+Codex
+ChatGPT
+Gemini
+MCP
+API
+JSON
+README
+TypeScript
+JavaScript
+Python
+React
+Next.js
+Tailwind
+Docker
+SQLite
+Postgres
+Supabase
+Vercel
+Pebble

@@ -1,32 +1,66 @@
-# ring-dictation · 用戒指给 Mac 打字
+**English** | [简体中文](README.zh-CN.md)
 
-按住 Pebble Index 01 戒指说话，松开后文字出现在 Mac 光标处。识别全部在本机完成，中文和中英混说都能用。
+# Vibe coding with a Pebble ring
 
-*Hold the Pebble Index 01 ring, speak, and the text is pasted at your Mac's cursor. Speech recognition runs locally (Qwen3-ASR on MLX). Tuned for Chinese with mixed-in English.*
+Hold your Pebble Index 01, say what you want built, and the prompt appears in Claude Code, Cursor or any other text field on your Mac. Speech recognition runs locally.
 
-> 个人项目，与 Pebble / Core Devices、Qwen 无关。
+> This project was itself built by talking to Claude Code. It is a personal project, not affiliated with Pebble / Core Devices, Anthropic, Cursor or Qwen.
 
-## 工作原理
+## Why a ring
+
+In vibe coding you mostly describe things in plain language. Speaking is less work than typing, and the ring saves you from reaching for a hotkey:
+
+- Your hands can be anywhere. Leaning back in the chair works fine.
+- Names like `Claude Code`, `TypeScript` or your own project come out right, thanks to a word list you control.
+- Text only goes into the input field. **It is never sent for you.** Read it, then press Return yourself.
+
+## Two modes
+
+| | Live mode (experimental) | Ring recording mode |
+|---|---|---|
+| Microphone | Your Mac's | The ring's |
+| Text appears | While you speak | All at once, about 2–4 s after you let go |
+| Best for | Coding at your desk | Being away from the Mac, or noisy rooms |
+| Apps needed | RingDictation + RingLive | RingDictation |
+
+Run both. If the Mac misses the ring's button signal, the ring's own recording is used instead, and the same sentence is not typed twice.
 
 ```
-戒指麦克风 ──蓝牙──▶ 手机 Pebble App ──局域网 Webhook──▶ Mac 菜单栏 App
-                                                          │
-                      光标处出字 ◀── 粘贴 ◀── 词表修正 ◀── 本地 Qwen3-ASR
+Live       press ring ──Bluetooth signal──▶ Mac microphone ─┐
+                                                            ├─▶ local Qwen3-ASR ─▶ word list ─▶ text field
+Recording  ring microphone ─▶ Pebble app ─▶ webhook ────────┘
 ```
 
-- 用的是**戒指的麦克风**，不是 Mac 的。
-- 我的机器上，一句话识别约 0.2 秒，松手到出字约 2～3 秒，主要花在传输上。
-- 不需要互联网，但**手机和 Mac 必须在同一个网络**：同一个 Wi-Fi，或 Mac 连手机热点。
+## How to vibe code with it
 
-## 需要什么
+1. Put the cursor in Claude Code, Cursor or your terminal.
+2. Hold the ring and say the **goal, the scope, and what "done" means**.
+3. Let go, check the names, press Return.
+4. Look at the result while the agent works, then hold the ring for the next step.
 
-- Apple 芯片的 Mac，macOS 13 或更新；识别服务约占 2.5 GB 内存
-- Pebble Index 01 和手机上的 Pebble App（我用的是 iPhone）
-- Xcode 命令行工具和 Homebrew
+**Things to say:**
 
-## 安装
+| When | Say |
+|---|---|
+| Starting | "Read this repo first and tell me how login works. Don't change any code yet." |
+| Adding a feature | "Add a dark mode switch to the settings page. Remember the choice after a refresh, and run the tests when you're done." |
+| Fixing a bug | "Nothing happens when I click save. Find the cause and tell me before you fix it." |
+| Narrowing down | "Only change this component. Leave the API alone." |
+| Changing course | "This isn't the right direction. Go back to the last version and try something simpler." |
+| Wrapping up | "Review this change, and commit it if it looks good." |
 
-**1. 装依赖**
+**Habits that help:**
+
+- **One request at a time.** Split long requests into a few sentences and glance at each.
+- **Type file names, variables and commands.** Symbols and casing are easy to get wrong by voice.
+- **Read anything that deletes, publishes or pushes twice** before pressing Return. One misheard word can flip the meaning.
+- **Add your project names to the word list first.** It beats fixing them every time.
+
+## Install
+
+You need an Apple silicon Mac on macOS 13 or later (the recognizer uses about 2.5 GB of memory), a Pebble Index 01, and a phone with the Pebble app. I use an iPhone.
+
+**1. Get the tools**
 
 ```bash
 xcode-select --install
@@ -36,101 +70,141 @@ xcode-select --install
 brew install uv ffmpeg
 ```
 
-**2. 下载并安装**（会下载约 2.5 GB 模型）
+**2. Download and install.** It asks for English or Chinese, then downloads a model of about 2.5 GB.
 
 ```bash
 git clone https://github.com/TerryLawgo/ring-dictation.git && cd ring-dictation && ./install.sh
 ```
 
-**3. 打开 App**，按提示在「系统设置 → 隐私与安全性 → 辅助功能」里允许 RingDictation。它会自动设为开机启动。
+**3. Open RingDictation** and allow Accessibility. It starts at login from then on.
 
 ```bash
 open -a RingDictation
 ```
 
-**4. 连手机**：运行下面的命令，用手机相机扫屏幕上的二维码。
+**4. Connect your phone.** Run this and scan the QR code with your phone's camera.
 
 ```bash
 ./setup-phone.sh
 ```
 
-然后在 Pebble App 里打开：Index 01 设置 → 按住说话 → 同时发送到 Webhook，把网页上的三项逐个粘贴进去，发送内容选「录音」。
+In the Pebble app, open Index 01 Settings → Webhook → Hold & talk, paste in the three values from the page, and choose to send the recording only.
 
-**5. 试一句**：光标放进任意输入框，按住戒指说话。
+**5. Turn on live mode** (optional). Open RingLive and allow Microphone, Bluetooth and Accessibility. To start it at login, add it in System Settings → General → Login Items.
 
-## 词表
+```bash
+open -a RingLive
+```
 
-双击 `/Applications/戒指词表.app` 可以增删前三种，保存后立刻生效。文件都在 `~/Library/Application Support/RingDictation/`。
+**6. Try it.** Put the cursor in any text field, hold the ring and speak.
 
-| 文件 | 作用 | 适合放什么 |
+### Language
+
+The installer sets the interface, recognition language and starter word lists. To switch later:
+
+```bash
+RING_LANGUAGE=zh ./install.sh
+```
+
+Use `en` to switch back. Your word lists are kept. Chinese mode also handles English words mixed into Chinese.
+
+## Word lists
+
+Open `/Applications/RingWords.app` to edit the first three. Changes apply right away. The files are in `~/Library/Application Support/RingDictation/`.
+
+| File | What it does | Good for |
 |---|---|---|
-| `words.txt` | 提示模型，并统一英文大小写 | 产品名、专业词 |
-| `names.txt` | 说「艾特 + 名字」时，按读音写成 `@名字` | 同事、群成员 |
-| `aliases.txt` | 把固定的错写换成正写 | 加了生词仍然错的词 |
-| `common_words.txt` | 只提示模型，不改大小写 | 日常工作英文 |
+| `words.txt` | Hints the model and fixes the casing | Tools and projects, like `Claude Code` |
+| `aliases.txt` | Replaces a known mistake | Words that stay wrong, like `get hub = GitHub` |
+| `names.txt` | "at sign Kevin" becomes `@Kevin` | Teammates and agents |
+| `common_words.txt` | Hints the model, leaves casing alone | Everyday words like `commit` or `refactor` |
 
-## 最佳实践
+## Best practices
 
-**识别**
+**Recognition**
 
-1. **固定用中文模式，再给词表。** 自动判断语言时，模型有时会把中文直接翻译成英文。
-2. **人名不要放进提示词。** 几百个名字容易干扰日常说话，所以只在 `@` 后面按读音匹配。
-3. **词表不是越多越好。** 词之间会互相抢：我把 Frigate 放进词表后，Thread 被听成了 Frigate。这种词改放 `aliases.txt`。
-4. **用真实的戒指录音来调。** 电脑合成的语音全对，不代表真人说话也对。
-5. **改一次就回归一次**，要包括静音、噪音和纯英文。没人说话时，模型可能照抄词表。
+1. **Fix the language instead of auto-detecting it.** With auto-detect, the model sometimes translated my Chinese into English.
+2. **A longer word list is not always better.** Words compete: once I added "Frigate", "Thread" was heard as "Frigate". Such words belong in `aliases.txt`.
+3. **Keep long name lists out of the prompt.** Hundreds of names can skew normal speech, so they are matched only after an @.
+4. **Tune with real recordings.** Synthetic speech coming out perfect says little about yours.
+5. **Retest after every change,** including silence and noise. With no speech, a model may parrot the word list.
 
-我用 9 段自己的戒指录音比较过几个方案，样本很小，仅供参考：
+**Live typing**
 
-| 方案 | 结果 |
+1. **Only type what two passes in a row agree on.** This avoids most backspacing.
+2. **Stop as soon as the user touches the keyboard or mouse, or switches apps.** Never backspace blindly. The full text goes to the clipboard, ready to paste.
+3. **Don't count on the release signal.** The ring stops advertising while the phone fetches a recording, so pauses and settled text also end a sentence.
+4. **Keep a fallback.** The ring's own recording fills in what live mode missed or cut short.
+
+**Connection**
+
+1. **Use `your-mac.local` in the webhook, not an IP address.** IPs change with the network.
+2. Recording mode needs no internet, but the phone and Mac must share a network. When you are out, connect the Mac to your phone's hotspot. It may take a minute or two to recover after switching.
+3. **Drop stale recordings.** After an outage the phone resends old ones. Anything over 30 seconds late is skipped.
+
+**Security**
+
+1. Line breaks become spaces, so dictation cannot run a command in your terminal by itself. Nothing is typed into password fields.
+2. Each install gets a random token. Requests without it, or from public addresses, are refused.
+3. Phone to Mac is **unencrypted HTTP**. Someone on the same network could capture the audio and token. Use networks you trust, and never expose port 8765 to the internet.
+4. Audio is deleted once transcribed, and the log holds only durations and character counts. Live mode listens only after it sees a ring press.
+5. Recognition is local, but what you send to Claude Code or Cursor is handled under their own terms.
+6. `names.txt` and `token.txt` are private. Don't commit them.
+
+## Measurements
+
+From one Mac and one Chinese speaker, so treat them as rough. **English mode has only been tested with synthetic speech.** Reports are welcome.
+
+- Recognizing a sentence: about 0.2 s.
+- Transfer wait in recording mode: median 1.5–2.9 s depending on the time of day, longer for longer sentences.
+- Live mode: starts listening about 0.2–0.3 s after the press. Without a release signal, text is final about 1.2 s after you stop (simulated).
+
+I compared these on 9 ring recordings of Chinese mixed with English:
+
+| Setup | Result |
 |---|---|
-| Qwen3-ASR 1.7B，固定中文 + 词表 | 最好，本项目采用 |
-| Qwen3-ASR 1.7B，自动语言 | 有时把中文翻译成英文 |
-| Whisper large-v3-turbo | 有重复、漏字，静音时会编内容 |
-| Apple SpeechTranscriber | 与 Pebble 官方转写接近，词表没有效果 |
+| Qwen3-ASR 1.7B, fixed language + word list | Best, used here |
+| Qwen3-ASR 1.7B, automatic language | Sometimes translated Chinese into English |
+| Whisper large-v3-turbo | Repeats, omissions, made-up text in silence |
+| Apple SpeechTranscriber | Close to Pebble's own transcription; the word list had no effect |
 
-**连接**
+## Troubleshooting
 
-1. **Webhook 用 `电脑名.local`，不要写 IP。** 换网络后 IP 会变。
-2. **外出时让 Mac 连手机热点。** 刚切换网络时，可能要等一两分钟才恢复。
-3. **过期的录音不要输入。** 断网恢复后手机会补发旧录音，超过 30 秒的会跳过，免得突然冒出旧文字。
-
-**安全**
-
-1. 每次安装都会生成随机口令，请求不带口令就拒收，也只接受局域网地址。
-2. 传输是**未加密的 HTTP**，同一网络里的人有可能截获录音和口令。请只在信任的网络使用，不要把 8765 端口开放到公网。
-3. 录音识别完就删，日志只记时长和字数，不记内容。
-4. 换行会变成空格，避免在终端里被当成回车执行。密码框里不输入。
-5. `names.txt` 和 `token.txt` 是私人文件，不要提交到公开仓库。
-
-## 常见问题
-
-| 现象 | 处理 |
+| Problem | Try this |
 |---|---|
-| 完全没反应 | 确认手机和 Mac 在同一网络；手机浏览器打开 `http://电脑名.local:8765/`，应显示 `ring receiver OK` |
-| 手机打不开这个网址 | 检查手机是否允许 Pebble App 和浏览器访问「本地网络」，以及 Mac 防火墙。公司或酒店 Wi-Fi 可能禁止设备互连，改用热点 |
-| 菜单显示缺少辅助功能权限 | 在系统设置里先移除 RingDictation 再重新添加。重新安装后通常要做一次 |
-| 找不到 Webhook 入口 | 更新 Pebble App，再到 Index 01 的「按住说话」里找 |
-| 某个词总是错 | 先加「生词」，还错就加「听错纠正」 |
+| Nothing happens | Check that the phone and Mac share a network. `http://your-mac.local:8765/` on the phone should show `ring receiver OK` |
+| The phone can't open that page | Check the phone's Local Network permission and the Mac's firewall. Office and hotel Wi-Fi may block it; use a hotspot |
+| Text shows up seconds later, not live | The Mac missed the button signal and used the ring's recording. Move closer and check for the waveform icon in the menu bar |
+| Live text shows in a floating bubble | RingLive needs Accessibility permission |
+| "The cursor moved, so typing stopped" | The full text is on the clipboard. Paste it |
+| Permissions stop working after a reinstall | Remove the app under Accessibility, then add it again |
+| A word is always wrong | Add it under Words. If that fails, add it under Corrections |
 
-## 升级、测试和卸载
+## Upgrade, test, uninstall
 
-升级：拉取新代码后再运行 `./install.sh`，口令和词表会保留。
+To upgrade, run `git pull` and `./install.sh` again. Your token, language and word lists are kept.
 
-规则测试（不需要模型）：
+The rule tests need no model:
 
 ```bash
 uv run --no-project --with pypinyin python tests/test_rules.py
 ```
 
-卸载：先从菜单栏关掉「开机启动」并退出，再删除两个 App 和 `~/Library/Application Support/RingDictation`。模型在 `~/.cache/huggingface/hub`，可能与其他程序共用，删除前请确认。
+To uninstall, turn off start at login, quit the apps, then delete the three apps and `~/Library/Application Support/RingDictation`. The model is in `~/.cache/huggingface/hub`; other programs may share it, so check before deleting.
 
-## 目录
+## What's inside
 
-- `app/`：菜单栏 App，负责粘贴文字和看护识别服务
-- `server/`：接收录音、识别、修正
-- `words-app/`：词表编辑器
-- `config/`：初始词表示例
+- `app/`: RingDictation, the menu bar app that runs the recognizer and pastes text
+- `live-app/`: RingLive, types while you speak
+- `server/`: receives audio, transcribes, corrects, removes duplicates
+- `words-app/`: RingWords, the word list editor
+- `config/`: starter word lists, with Chinese ones in `config/zh/`
+- `strings/`: interface translations
 
-## 许可证
+## Credits
 
-代码使用 [MIT](LICENSE) 许可证。模型和依赖各有自己的许可证。
+The ring's Bluetooth signal format comes from [index01-detector](https://github.com/ericmigi/index01-detector), and the webhook format from the [Pebble app's public docs](https://github.com/coredevices/mobileapp). The code here was written independently.
+
+## License
+
+[MIT](LICENSE). The model and dependencies have their own licenses.
