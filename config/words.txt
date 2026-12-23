@@ -1,0 +1,12 @@
+GitHub
+Docker
+Python
+Home Assistant
+MQTT
+Claude
+ChatGPT
+DeepSeek
+Gemini
+MCP
+RAG
+4G

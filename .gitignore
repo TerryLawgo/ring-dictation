@@ -1,0 +1,10 @@
+.DS_Store
+__pycache__/
+*.pyc
+token.txt
+setup_code.txt
+setup-qr.png
+*.log
+*.m4a
+samples/
+venv/
